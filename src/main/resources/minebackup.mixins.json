@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.leafuke.minebackup.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "mixins": [
+    "MinecraftServerMixin",
+    "SectionStorageAccessor"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

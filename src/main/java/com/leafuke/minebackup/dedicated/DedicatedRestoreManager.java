@@ -4,16 +4,15 @@ import com.leafuke.minebackup.MineBackup;
 import com.leafuke.minebackup.api.v2.DedicatedRestoreStatus;
 import com.leafuke.minebackup.config.Config;
 
-import java.io.File;
+import net.fabricmc.loader.api.FabricLoader;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 public final class DedicatedRestoreManager {
     private final DedicatedRestoreStore store;
@@ -26,22 +25,23 @@ public final class DedicatedRestoreManager {
     public void loadLastResult() {
         try {
             lastStatus = store.readLastResult().flatMap(DedicatedRestoreManager::toStatus);
-            Files.deleteIfExists(store.readyPath());
-            for (int attempt = 0; attempt < 20 && store.readActive().isPresent(); attempt++) {
-                Thread.sleep(50L);
+            Path root=store.directory().resolve("v3");
+            if(Files.isDirectory(root)){
+                try(var dirs=Files.newDirectoryStream(root)){
+                    for(Path entry:dirs){
+                        var result=entry.resolve("result.json");if(!Files.isRegularFile(result))continue;
+                        var updated=Files.getLastModifiedTime(result).toInstant();
+                        if(lastStatus.isPresent()&&!lastStatus.get().updatedAt().isBefore(updated))continue;
+                        var value=com.leafuke.minebackup.interop.InteropFiles.readObject(result);
+                        String outcome=com.leafuke.minebackup.interop.InteropWire.string(value,"outcome");
+                        var state=switch(outcome){case "scriptStarted"->DedicatedRestoreStatus.State.RESTART_STARTED;case "failed"->DedicatedRestoreStatus.State.RESTART_FAILED;default->DedicatedRestoreStatus.State.UNCERTAIN;};
+                        lastStatus=Optional.of(new DedicatedRestoreStatus(com.leafuke.minebackup.interop.InteropWire.uuid(value,"operationId"),state,updated,Optional.of(outcome)));
+                    }
+                }
             }
-            if (store.readActive().isPresent()) {
-                DedicatedRestoreSession stale = store.readActive().orElseThrow()
-                        .withState(
-                                DedicatedRestoreSession.State.UNCERTAIN,
-                                "Previous server started with an unfinished handoff");
-                store.writeFinal(stale);
-                lastStatus = toStatus(stale);
-            }
+            // A new server may start while an older sidecar still owns its handoff.
+            // Only its owner is allowed to remove or finalize live records.
         } catch (Exception exception) {
-            if (exception instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
             MineBackup.LOGGER.error("Failed to load dedicated restore handoff state", exception);
         }
     }
@@ -64,73 +64,104 @@ public final class DedicatedRestoreManager {
         return new Availability(true, "", resolution);
     }
 
-    public Handoff prepare(
-            Config.DedicatedRestore config,
-            Path workingDirectory,
-            Path worldPath,
-            String worldId,
-            UUID requestId,
-            String callerId) {
-        Availability availability = availability(config, workingDirectory);
-        if (!availability.available()) {
-            return Handoff.failed(availability.reason());
-        }
-        Path normalizedWorld = worldPath.toAbsolutePath().normalize();
-        if (store.directory().startsWith(normalizedWorld)) {
-            return Handoff.failed("Restart session directory must be outside the world save");
-        }
-        DedicatedRestoreSession session = new DedicatedRestoreSession(
-                requestId,
-                callerId,
-                worldId,
-                normalizedWorld,
-                workingDirectory,
-                availability.resolution().command(),
-                ProcessHandle.current().pid(),
-                config.worldReleaseTimeoutSeconds(),
-                config.operationTimeoutSeconds(),
-                DedicatedRestoreSession.State.PREPARED,
-                Instant.now(),
-                "");
-        try {
-            store.clearTransient();
-            store.writeActive(session);
-            List<String> command = sidecarCommand(store.directory());
-            MineBackup.LOGGER.info("Starting dedicated restore sidecar from {}", command.get(2));
-            Process process = new ProcessBuilder(command)
-                    .inheritIO()
-                    .start();
-            long deadline = System.nanoTime()
-                    + java.time.Duration.ofSeconds(config.sidecarStartTimeoutSeconds()).toNanos();
-            while (System.nanoTime() < deadline) {
-                if (Files.isRegularFile(store.readyPath())) {
-                    return new Handoff(true, "", session, process);
-                }
-                if (!process.isAlive()) {
-                    int exitCode = process.exitValue();
-                    store.clearTransient();
-                    return Handoff.failed(
-                            "Dedicated restore sidecar exited before becoming ready (exit code "
-                                    + exitCode + ")");
-                }
-                Thread.sleep(50L);
-            }
-            process.destroyForcibly();
-            process.waitFor();
-            store.clearTransient();
-            return Handoff.failed("Timed out waiting for dedicated restore sidecar");
-        } catch (Exception exception) {
+    public Optional<DedicatedRestoreStatus> lastStatus() {
+        return lastStatus;
+    }
+
+    public record InteropHandoff(Path directory, UUID id, Process child) {
+        public boolean commit() {
+            if (!child.isAlive()) return false;
             try {
-                store.clearTransient();
-            } catch (IOException cleanupError) {
-                exception.addSuppressed(cleanupError);
+                com.leafuke.minebackup.interop.InteropFiles.writeObject(
+                        directory.resolve("committed.json"),
+                        com.leafuke.minebackup.interop.InteropWire.object("handoffId", id));
+                return true;
+            } catch (IOException failure) {
+                return false;
             }
-            return Handoff.failed(exception.getMessage());
+        }
+
+        public void abandon() {
+            child.destroyForcibly();
         }
     }
 
-    public Optional<DedicatedRestoreStatus> lastStatus() {
-        return lastStatus;
+    public InteropHandoff startInterop(
+            Config.DedicatedRestore config,
+            Path cwd,
+            Path world,
+            List<String> restart,
+            com.leafuke.minebackup.interop.InteropClient.Binding binding,
+            com.leafuke.minebackup.interop.InteropSnapshot snapshot,
+            java.util.function.BooleanSupplier live)
+            throws Exception {
+        UUID handoff = UUID.randomUUID();
+        Path dir = store.directory().resolve("v3").resolve(handoff.toString());
+        if (dir.toAbsolutePath().normalize().startsWith(world.toRealPath()))
+            throw new IOException("unsafe_handoff_directory");
+        Files.createDirectories(dir);
+        var command = new com.google.gson.JsonArray();
+        restart.forEach(command::add);
+        var record =
+                com.leafuke.minebackup.interop.InteropWire.object(
+                        "operationId",
+                        snapshot.operation(),
+                        "kind", snapshot.kind(),
+                        "targetRef",
+                        snapshot.target(),
+                        "instanceId",
+                        binding.endpoint().instance(),
+                        "domainId",
+                        binding.endpoint().domain(),
+                        "product", binding.endpoint().product(),
+                        "sessionId",
+                        binding.world().session(),
+                        "stepId",
+                        snapshot.step().id(),
+                        "handoffId",
+                        handoff,
+                        "pid",
+                        ProcessHandle.current().pid(),
+                        "world",
+                        world.toString(),
+                        "command",
+                        command,
+                        "workingDirectory",
+                        cwd.toString(),
+                        "timeout",
+                        config.operationTimeoutSeconds(),
+                        "releaseTimeout",
+                        config.worldReleaseTimeoutSeconds());
+        binding.endpoint().location().write(record);
+        if (snapshot.kind().equals("checkout")) {
+            record.addProperty("branchId", snapshot.branchId().toString());
+            record.addProperty("updateId", snapshot.branchUpdateId().toString());
+        }
+        com.leafuke.minebackup.interop.InteropFiles.writeObject(
+                dir.resolve("handoff.json"), record);
+        var launch = new ArrayList<>(sidecarCommand(dir));
+        var gson = com.google.gson.Gson.class.getProtectionDomain().getCodeSource().getLocation();
+        Path gsonPath = Path.of(gson.toURI());
+        if (!Files.exists(gsonPath)) throw new IOException("missing_sidecar_codec");
+        launch.set(2, sidecarClasspath() + java.io.File.pathSeparator + gsonPath);
+
+        Process process =
+                SidecarProcess.start(
+                        () -> new ProcessBuilder(launch).inheritIO().start(),
+                        () -> {
+                            Path ready = dir.resolve("ready.json");
+                            return Files.isRegularFile(ready)
+                                    && com.leafuke.minebackup.interop.InteropWire.uuid(
+                                                    com.leafuke.minebackup.interop.InteropFiles
+                                                            .readObject(ready),
+                                                    "handoffId")
+                                            .equals(handoff);
+                        },
+                        live,
+                        java.time.Duration.ofSeconds(config.sidecarStartTimeoutSeconds()),
+                        System::nanoTime,
+                        () -> Thread.sleep(50));
+        return new InteropHandoff(dir, handoff, process);
     }
 
     static List<String> sidecarCommand(Path restartDirectory) {
@@ -151,26 +182,22 @@ public final class DedicatedRestoreManager {
     }
 
     static String sidecarClasspath() {
-        // For NeoForge, use the code source location directly
         try {
-            var source = DedicatedRestoreSidecar.class
-                    .getProtectionDomain()
-                    .getCodeSource();
-            if (source != null) {
-                Path path = Path.of(source.getLocation().toURI()).toAbsolutePath().normalize();
-                if (Files.exists(path)) {
-                    return path.toString();
-                }
-            }
+            var origins = FabricLoader.getInstance().getModContainer(MineBackup.MOD_ID)
+                    .map(container -> container.getOrigin().getPaths()).orElse(List.of());
+            if (!origins.isEmpty()) return SidecarClasspath.resolve(origins);
+        } catch (RuntimeException exception) {
+            org.slf4j.LoggerFactory.getLogger("minebackup").debug("Cannot resolve physical mod origin", exception);
+        }
+        // Development/test output directories have an ordinary file: code source.
+        try {
+            var source = DedicatedRestoreSidecar.class.getProtectionDomain().getCodeSource();
+            if (source != null && "file".equalsIgnoreCase(source.getLocation().getProtocol()))
+                return SidecarClasspath.resolve(List.of(Path.of(source.getLocation().toURI())));
         } catch (Exception exception) {
-            MineBackup.LOGGER.debug("Could not resolve the MineBackup code source", exception);
+            throw new IllegalStateException("Cannot resolve physical sidecar classpath", exception);
         }
-
-        String fallback = System.getProperty("java.class.path", "").trim();
-        if (fallback.isEmpty()) {
-            throw new IllegalStateException("Unable to resolve the MineBackup sidecar classpath");
-        }
-        return fallback;
+        throw new IllegalStateException("Cannot resolve physical sidecar classpath");
     }
 
     private static Optional<DedicatedRestoreStatus> toStatus(DedicatedRestoreSession session) {
@@ -197,13 +224,4 @@ public final class DedicatedRestoreManager {
             RestartScriptResolver.Resolution resolution) {
     }
 
-    public record Handoff(
-            boolean accepted,
-            String reason,
-            DedicatedRestoreSession session,
-            Process sidecar) {
-        static Handoff failed(String reason) {
-            return new Handoff(false, reason == null ? "Sidecar handoff failed" : reason, null, null);
-        }
-    }
 }

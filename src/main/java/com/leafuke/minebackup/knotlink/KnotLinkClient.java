@@ -62,9 +62,6 @@ public final class KnotLinkClient implements AutoCloseable {
     private final int responseTimeoutMillis;
     private final java.util.Set<CompletableFuture<KnotLinkResponse>> pendingQueries =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
-    // Serializes add-to-pendingQueries (query) against the pending sweep in close(),
-    // so a query admitted just before shutdown is never skipped by both paths.
-    private final Object pendingLock = new Object();
 
     public KnotLinkClient() {
         this(HOST, QUERY_PORT, CONNECT_TIMEOUT_MILLIS, RESPONSE_TIMEOUT_MILLIS);
@@ -118,15 +115,8 @@ public final class KnotLinkClient implements AutoCloseable {
             }, queryExecutor);
             pendingQueries.add(future);
             future.whenComplete((response, error) -> pendingQueries.remove(future));
-            synchronized (pendingLock) {
-                // Re-check under the same lock close() holds when sweeping pending queries.
-                // If close() already ran, complete here; otherwise close() is guaranteed to see
-                // this future after we release the lock because its sweep runs under the same lock.
-                if (closed) {
-                    future.completeExceptionally(new KnotLinkCommunicationException(
-                            OperationFailure.Code.CLIENT_CLOSED, "KnotLink client is closed", null));
-                }
-            }
+            if (closed) future.completeExceptionally(new KnotLinkCommunicationException(
+                    OperationFailure.Code.CLIENT_CLOSED, "KnotLink client is closed", null));
             return future;
         } catch (RejectedExecutionException exception) {
             return CompletableFuture.failedFuture(new KnotLinkCommunicationException(
@@ -372,11 +362,8 @@ public final class KnotLinkClient implements AutoCloseable {
             current.stop();
         }
         reconnectExecutor.shutdownNow();
-        synchronized (pendingLock) {
-            pendingQueries.forEach(future -> future.completeExceptionally(
-                    new KnotLinkCommunicationException(OperationFailure.Code.CLIENT_CLOSED,
-                            "KnotLink client is closed", null)));
-        }
+        pendingQueries.forEach(future -> future.completeExceptionally(new KnotLinkCommunicationException(
+                OperationFailure.Code.CLIENT_CLOSED, "KnotLink client is closed", null)));
         queryExecutor.shutdownNow();
     }
 

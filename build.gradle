@@ -23,6 +23,21 @@ dependencies {
 	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 }
 
+// ModMenu integration is optional and requires maven.terraformersmc.com, which is
+// frequently unreachable from mainland China. The class is kept in the tree but
+// excluded from compilation so the build has no third-party repositories at all.
+// To re-enable: drop the exclude block below, add
+//     maven { url = uri("https://maven.terraformersmc.com/releases/") }
+// to repositories, add the modImplementation line for modmenu, and restore the
+// "modmenu" entrypoint in fabric.mod.json.
+sourceSets {
+	main {
+		java {
+			exclude "com/leafuke/minebackup/client/gui/ModMenuIntegration.java"
+		}
+	}
+}
+
 processResources {
 	inputs.property "version", project.version
 	filteringCharset = 'UTF-8'

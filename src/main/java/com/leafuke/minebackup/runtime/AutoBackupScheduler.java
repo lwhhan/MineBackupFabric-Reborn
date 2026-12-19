@@ -1,6 +1,5 @@
 package com.leafuke.minebackup.runtime;
 
-import com.leafuke.minebackup.MineBackup;
 import com.leafuke.minebackup.api.v2.AutoBackupState;
 import com.leafuke.minebackup.api.v2.BackupRequest;
 import com.leafuke.minebackup.api.v2.BackupResult;
@@ -8,12 +7,14 @@ import com.leafuke.minebackup.api.v2.CurrentWorldAutomationMode;
 import com.leafuke.minebackup.api.v2.CurrentWorldAutomationState;
 import com.leafuke.minebackup.api.v2.OperationFailure;
 import com.leafuke.minebackup.api.v2.OperationHandle;
+import java.util.function.Function;
+import com.leafuke.minebackup.api.v2.OperationHandle;
 import com.leafuke.minebackup.config.Config;
 import com.leafuke.minebackup.config.WorldAutomationConfigStore;
 import com.leafuke.minebackup.config.WorldIdentity;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.storage.LevelResource;
-import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -27,15 +28,17 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 final class AutoBackupScheduler implements AutoCloseable {
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger("minebackup");
     private static final String CALLER_ID = "minebackup:auto";
 
-    private final CurrentWorldOperationCoordinator operations;
+    private final Function<BackupRequest, OperationHandle<BackupResult>> submit;
     private final ScheduledExecutorService scheduler;
     private final Clock clock;
     private final WorldAutomationConfigStore configStore;
     private final Path gameDirectory;
     private final Runnable reminderNotifier;
 
+    private long editSession;
     private boolean serverActive;
     private boolean closed;
     private long generation;
@@ -46,11 +49,11 @@ final class AutoBackupScheduler implements AutoCloseable {
             WorldAutomationConfigStore.Settings.off();
 
     AutoBackupScheduler(
-            CurrentWorldOperationCoordinator operations,
+            Function<BackupRequest, OperationHandle<BackupResult>> submit,
             ScheduledExecutorService scheduler,
             Runnable reminderNotifier) {
         this(
-                operations,
+                submit,
                 scheduler,
                 Clock.systemUTC(),
                 new WorldAutomationConfigStore(Config.worldAutomationDirectory()),
@@ -65,7 +68,13 @@ final class AutoBackupScheduler implements AutoCloseable {
             WorldAutomationConfigStore configStore,
             Path gameDirectory,
             Runnable reminderNotifier) {
-        this.operations = operations;
+        this(request -> operations.backupCurrent(request), scheduler, clock, configStore, gameDirectory, reminderNotifier);
+    }
+
+    private AutoBackupScheduler(Function<BackupRequest, OperationHandle<BackupResult>> submit,
+            ScheduledExecutorService scheduler, Clock clock, WorldAutomationConfigStore configStore,
+            Path gameDirectory, Runnable reminderNotifier) {
+        this.submit = submit;
         this.scheduler = scheduler;
         this.clock = clock;
         this.configStore = configStore;
@@ -77,6 +86,7 @@ final class AutoBackupScheduler implements AutoCloseable {
         if (closed) {
             return new StartupResult(WorldAutomationConfigStore.Migration.NONE, null);
         }
+        editSession++;
         generation++;
         cancelFutureLocked();
         try {
@@ -85,7 +95,7 @@ final class AutoBackupScheduler implements AutoCloseable {
                     server.getWorldPath(LevelResource.ROOT),
                     server.getWorldData().getLevelName());
         } catch (IOException exception) {
-            MineBackup.LOGGER.error("Failed to identify the current world for automation", exception);
+            LOGGER.error("Failed to identify the current world for automation", exception);
             serverActive = true;
             activeWorld = null;
             settings = WorldAutomationConfigStore.Settings.off();
@@ -111,6 +121,34 @@ final class AutoBackupScheduler implements AutoCloseable {
         cancelFutureLocked();
         activeWorld = null;
         settings = WorldAutomationConfigStore.Settings.off();
+    }
+
+    synchronized WorldAutomationEdit edit(WorldAutomationEdit base, WorldAutomationConfigStore.Settings target,
+                                          long restoreGeneration) {
+        if (!serverActive || activeWorld == null || closed) {
+            return WorldAutomationEdit.failed(WorldAutomationEdit.Status.CONTEXT_CHANGED);
+        }
+        if (base != null) {
+            if (base.session() != editSession || !activeWorld.equals(base.world())
+                    || base.restoreGeneration() != restoreGeneration) {
+                return WorldAutomationEdit.failed(WorldAutomationEdit.Status.CONTEXT_CHANGED);
+            }
+            if (!target.equals(settings)) {
+                if (!base.settings().equals(settings)) {
+                    return snapshotForEdit(WorldAutomationEdit.Status.CONFLICT, restoreGeneration);
+                }
+                AutomationUpdateResult result = target.active()
+                        ? start(Duration.ofMinutes(target.intervalMinutes()), apiMode(target.mode()))
+                        : stop();
+                if (!result.success()) return WorldAutomationEdit.failed(WorldAutomationEdit.Status.IO_FAILED);
+            }
+        }
+        return snapshotForEdit(WorldAutomationEdit.Status.OK, restoreGeneration);
+    }
+
+    private WorldAutomationEdit snapshotForEdit(WorldAutomationEdit.Status status, long restoreGeneration) {
+        return new WorldAutomationEdit(status, editSession, activeWorld, settings, restoreGeneration,
+                automationStateLocked().nextRun());
     }
 
     synchronized AutomationUpdateResult start(
@@ -206,7 +244,7 @@ final class AutoBackupScheduler implements AutoCloseable {
         } catch (RejectedExecutionException exception) {
             future = null;
             nextRun = null;
-            MineBackup.LOGGER.warn("Current-world automation scheduler rejected a task", exception);
+            LOGGER.warn("Current-world automation scheduler rejected a task", exception);
         }
     }
 
@@ -226,26 +264,26 @@ final class AutoBackupScheduler implements AutoCloseable {
             try {
                 reminderNotifier.run();
             } catch (RuntimeException exception) {
-                MineBackup.LOGGER.warn("Failed to send automatic backup reminder", exception);
+                LOGGER.warn("Failed to send automatic backup reminder", exception);
             }
             rearmIfCurrent(expectedGeneration, expectedWorld, expectedSettings);
             return;
         }
 
-        operations.backupCurrent(BackupRequest.create(CALLER_ID))
+        submit.apply(BackupRequest.create(CALLER_ID))
                 .completion()
                 .whenComplete((result, error) -> {
                     if (error != null) {
-                        MineBackup.LOGGER.warn("Automatic hot backup handle failed", error);
+                        LOGGER.warn("Automatic hot backup handle failed", error);
                     } else if (result.outcome() == BackupResult.Outcome.REJECTED
                             && result.failure()
                             .map(OperationFailure::code)
                             .filter(code -> code == OperationFailure.Code.BUSY)
                             .isPresent()) {
-                        MineBackup.LOGGER.info(
+                        LOGGER.info(
                                 "Skipped automatic hot backup because another current-world operation is active.");
                     } else if (!isEffectiveBackup(result)) {
-                        MineBackup.LOGGER.warn(
+                        LOGGER.warn(
                                 "Automatic hot backup ended with outcome {}: {}",
                                 result.outcome(),
                                 result.failure().map(OperationFailure::message).orElse("no details"));
@@ -309,6 +347,7 @@ final class AutoBackupScheduler implements AutoCloseable {
 
     private static boolean isEffectiveBackup(BackupResult result) {
         return result != null && (result.outcome() == BackupResult.Outcome.CREATED
+                || result.outcome() == BackupResult.Outcome.COPIED
                 || result.outcome() == BackupResult.Outcome.NO_CHANGES);
     }
 
@@ -360,6 +399,7 @@ final class AutoBackupScheduler implements AutoCloseable {
     synchronized void activateForTest(
             WorldIdentity world,
             WorldAutomationConfigStore.Settings newSettings) {
+        editSession++;
         activeWorld = world;
         settings = newSettings;
         serverActive = true;

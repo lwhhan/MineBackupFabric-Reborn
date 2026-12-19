@@ -1,54 +1,48 @@
 package com.leafuke.minebackup.client;
 
 import com.leafuke.minebackup.MineBackup;
+import com.leafuke.minebackup.compat.TextEvents;
 import com.leafuke.minebackup.config.Config;
+import com.leafuke.minebackup.client.gui.ConfigEntry;
 import com.leafuke.minebackup.restore.RestoreSession;
 import com.leafuke.minebackup.update.UpdateChecker;
+
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.Minecraft;
-import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.chat.MutableComponent;
 
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class MineBackupClient implements ClientModInitializer {
-    private static final AtomicReference<UpdateChecker.Result> updateResult = new AtomicReference<>();
-    private static boolean updatePromptShown;
+    private final AtomicReference<UpdateChecker.Result> updateResult = new AtomicReference<>();
+    private boolean updatePromptShown;
 
     @Override
     public void onInitializeClient() {
-        initialize();
-
-        ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            showUpdateMessage(client);
-            LanAutoReconnectController.onClientTick(client);
-            ClientRejoinController.onClientTick(client);
-        });
-
-        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> MineBackup.shutdownClient());
-    }
-
-    public static void initialize() {
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTING.register(
+                server ->
+                        WorldOpenGate.opened(
+                                server.getWorldPath(
+                                        net.minecraft.world.level.storage.LevelResource.ROOT)));
+        LinkStatusScreen.registerNetwork();
+        ConfigEntry.register();
         Config.Snapshot config = Config.load();
         ClientHooks.register(new ClientHooks.Handler() {
             @Override
-            public void requestRejoin(RestoreSession.RejoinInfo info, RestoreUiMessages messages) {
-                Minecraft client = Minecraft.getInstance();
-                if (client != null) {
-                    ClientRejoinController.requestRejoin(client, info, messages);
-                }
+            public void requestRejoin(RestoreSession.RejoinInfo info, RestoreUiMessages messages,
+                    java.util.function.BooleanSupplier current, java.util.function.BiConsumer<Boolean, String> completion) {
+                ClientRejoinController.requestRejoin(Minecraft.getInstance(), info, messages, current, completion);
             }
 
             @Override
-            public void restoreFailed(Component message) {
+            public void showRestoreNotice(Component message, java.util.function.BooleanSupplier current) {
                 Minecraft client = Minecraft.getInstance();
-                if (client != null) {
-                    ClientRejoinController.restoreFailed(client, message);
-                }
+                client.execute(() -> {
+                    if (current.getAsBoolean()) ClientRejoinController.showNotice(client, message);
+                });
             }
         });
 
@@ -59,9 +53,18 @@ public final class MineBackupClient implements ClientModInitializer {
         } else {
             MineBackup.LOGGER.info("MineBackup update check is disabled.");
         }
+
+        ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> MineBackup.shutdownClient());
     }
 
-    private static void showUpdateMessage(Minecraft client) {
+    private void onClientTick(Minecraft client) {
+        showUpdateMessage(client);
+        LanAutoReconnectController.onClientTick(client);
+        ClientRejoinController.onClientTick(client);
+    }
+
+    private void showUpdateMessage(Minecraft client) {
         if (updatePromptShown || client.player == null || client.level == null) {
             return;
         }
@@ -74,8 +77,8 @@ public final class MineBackupClient implements ClientModInitializer {
                         "minebackup.message.update.available",
                         result.latestVersion())
                 .withStyle(style -> style
-                        .withClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, result.releaseUri().toString()))
-                        .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
+                        .withClickEvent(TextEvents.openUrl(result.releaseUri()))
+                        .withHoverEvent(TextEvents.showText(
                                 Component.translatable("minebackup.message.update.hover"))));
         client.gui.getChat().addMessage(message);
         updatePromptShown = true;

@@ -1,25 +1,33 @@
 package com.leafuke.minebackup;
 
-import com.leafuke.minebackup.command.Command;
-import com.leafuke.minebackup.api.v2.MineBackupApi;
 import com.leafuke.minebackup.api.v2.CurrentWorldAutomationMode;
-import com.leafuke.minebackup.client.MineBackupClient;
-import com.leafuke.minebackup.knotlink.KnotLinkClient;
-import com.leafuke.minebackup.runtime.MineBackupRuntime;
+import com.leafuke.minebackup.api.v2.MineBackupApi;
+import com.leafuke.minebackup.api.v2.BackupRequest;
+import com.leafuke.minebackup.api.v2.BackupResult;
+import com.leafuke.minebackup.api.v2.OperationHandle;
+import com.leafuke.minebackup.interop.InteropClient;
+import com.leafuke.minebackup.command.ProjectSettingsNetwork;
+import com.leafuke.minebackup.command.Command;
+import com.leafuke.minebackup.compat.TextEvents;
 import com.leafuke.minebackup.runtime.AutoBackupUpdateResult;
 import com.leafuke.minebackup.runtime.AutomationUpdateResult;
+import com.leafuke.minebackup.runtime.InteropRequests;
+import com.leafuke.minebackup.runtime.MineBackupRuntime;
+import com.leafuke.minebackup.runtime.WorldAutomationEdit;
+import com.leafuke.minebackup.config.WorldAutomationConfigStore.Settings;
+import net.minecraft.server.level.ServerPlayer;
 import com.leafuke.minebackup.runtime.RestoreControlResult;
-import net.minecraft.network.chat.ClickEvent;
-import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.HoverEvent;
-import net.minecraft.network.chat.MutableComponent;
-import net.fabricmc.api.EnvType;
+
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
-import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.server.level.ServerLevel;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.net.URI;
 import java.time.Duration;
 
 public final class MineBackup implements ModInitializer {
@@ -31,26 +39,52 @@ public final class MineBackup implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        CommandRegistrationCallback.EVENT.register(
+                (dispatcher, registryAccess, environment) -> Command.register(dispatcher));
+        Command.registerTicketCleanup();
+        ProjectSettingsNetwork.register();
         RUNTIME.registerEvents();
-
-        // Register commands via Fabric's command registration callback.
-        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
-                Command.register(dispatcher));
-
-        // Initialize client on client dist
-        if (FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT) {
-            MineBackupClient.initialize();
-        }
-
-        LOGGER.info("MineBackup {} initialized with KnotLink v2.", ModInfo.version());
+        LOGGER.info("MineBackup {} initialized with Minecraft interop v3.", ModInfo.version());
     }
 
-    public static KnotLinkClient knotLink() {
+    public static MineBackupRuntime.ExitPermission openingPermission(java.nio.file.Path root) {
+        return RUNTIME.openingPermission(root);
+    }
+
+    public static InteropRequests knotLink() {
         return RUNTIME.knotLink();
+    }
+
+    public static void trackTarget(java.util.UUID id, net.minecraft.commands.CommandSourceStack source, String target, String backup) {
+        RUNTIME.trackTarget(id, source, target, backup);
+    }
+
+    public static boolean presented(java.util.UUID operation){return RUNTIME.presented(operation);}
+
+    public static WorldAutomationEdit editAutomation(ServerPlayer player, WorldAutomationEdit base, Settings target) {
+        return RUNTIME.editAutomation(player, base, target);
+    }
+
+    public static OperationHandle<BackupResult> backupSelected(BackupRequest request, InteropClient.Binding binding) {
+        return RUNTIME.backupSelected(request, binding);
+    }
+
+    public static com.leafuke.minebackup.api.v2.CloudOperationHandle cloudSelected(String callerId,
+            com.leafuke.minebackup.api.v2.BackupReference backup, InteropClient.Binding binding) {
+        return RUNTIME.cloudSelected(callerId, backup, binding);
+    }
+
+    public static OperationHandle<com.leafuke.minebackup.api.v2.RestoreResult> restoreSelected(
+            com.leafuke.minebackup.api.v2.RestoreRequest request, InteropClient.Binding binding) {
+        return RUNTIME.restoreSelected(request, binding);
     }
 
     public static MineBackupApi api() {
         return RUNTIME;
+    }
+
+    public static boolean defersRegionWrites(ServerLevel level) {
+        return RUNTIME.defersRegionWrites(level);
     }
 
     public static RestoreControlResult confirmPendingRestore() {
@@ -79,10 +113,6 @@ public final class MineBackup implements ModInitializer {
         return RUNTIME.stopCurrentWorldAutomation();
     }
 
-    public static void completeClientRestore(boolean success, String reason) {
-        RUNTIME.completeClientRestore(success, reason);
-    }
-
     public static void shutdownClient() {
         RUNTIME.close();
     }
@@ -90,9 +120,8 @@ public final class MineBackup implements ModInitializer {
     public static MutableComponent pluginLinkMessage() {
         return Component.translatable("minebackup.message.plugin_link_prefix")
                 .append(Component.literal(PLUGIN_GUIDE_URL).withStyle(style -> style
-                        .withClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL,
-                                PLUGIN_GUIDE_URL))
-                        .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
+                        .withClickEvent(TextEvents.openUrl(URI.create(PLUGIN_GUIDE_URL)))
+                        .withHoverEvent(TextEvents.showText(
                                 Component.translatable("minebackup.message.plugin_link_hover")))
                         .withUnderlined(true)));
     }

@@ -1,12 +1,12 @@
 package com.leafuke.minebackup.runtime;
 
+import com.leafuke.minebackup.compat.TextEvents;
 import com.leafuke.minebackup.api.v2.CurrentWorldAutomationMode;
 import com.leafuke.minebackup.api.v2.CurrentWorldAutomationState;
 import com.leafuke.minebackup.config.Config.JoinStatusNotificationMode;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.chat.MutableComponent;
 
 import java.time.ZoneId;
@@ -37,13 +37,13 @@ final class AutomationWelcomeMessage {
             if (canManage) {
                 message.append(Component.literal(" ")).append(button(
                         "enable", ChatFormatting.GREEN,
-                        new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, "/mb auto start ")));
+                        TextEvents.suggestCommand("/mb auto start ")));
             }
         } else {
             boolean backup = state.mode() == CurrentWorldAutomationMode.BACKUP;
-            String nextRun = state.nextRun().map(TIME_FORMAT::format)
+            Component nextRun = state.nextRun().<Component>map(time -> Component.literal(TIME_FORMAT.format(time)))
                     .orElseGet(() -> Component.translatable(
-                            "minebackup.message.auto.status.next_pending").getString());
+                            "minebackup.message.auto.status.next_pending"));
             message = Component.translatable(
                     backup ? "minebackup.message.auto.welcome.enabled"
                             : "minebackup.message.auto.welcome.remind",
@@ -54,10 +54,10 @@ final class AutomationWelcomeMessage {
             if (canManage) {
                 message.append(Component.literal(" ")).append(button(
                         "disable", ChatFormatting.RED,
-                        new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/mb auto stop")));
+                        TextEvents.runCommand("/mb auto stop")));
                 message.append(Component.literal(" ")).append(button(
                         "config", ChatFormatting.YELLOW,
-                        new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, "/mb auto start ")));
+                        TextEvents.suggestCommand("/mb auto start ")));
             }
         }
         return Optional.of(message);
@@ -68,6 +68,6 @@ final class AutomationWelcomeMessage {
         return Component.translatable(key).withStyle(style -> style
                 .withColor(color)
                 .withClickEvent(action)
-                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.translatable(key + ".hover"))));
+                .withHoverEvent(TextEvents.showText(Component.translatable(key + ".hover"))));
     }
 }

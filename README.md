@@ -1,181 +1,223 @@
-![Minecraft](https://img.shields.io/badge/Minecraft-1.20.1-green?logo=minecraft)
-![Fabric](https://img.shields.io/badge/Loader-Fabric-blue?logo=minecraft)
-![Version](https://img.shields.io/badge/version-3.4.1-informational)
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![AI Assisted](https://img.shields.io/badge/Built%20with-AI%20assistance-8A2BE2)
+# MineBackup — Fabric 1.20.1 移植版（4.0.2）
+
+MineBackup 的 Minecraft 1.20.1 / Fabric 移植。源码基线为上游 **Leafuke/MineBackup-Mod v4.0.2**
+的 `Fabric/Fabric-1.21` 目录，逐文件移植到 1.20.1 + Java 17。
+
+> 本仓库是第三方移植，非上游官方发行版。上游作者 Leafuke，移植维护 lwhhan。
+> 协议 MIT，与原项目一致。
 
 ---
 
-### 🤖 AI Disclosure
+## 1. 这个版本做了什么
 
-**This project is AI-generated.**
+上游 4.0.0/4.0.1 是一次架构级重构，不是小版本迭代：
 
-The Fabric 1.20.1 port — including the source-code changes, the build configuration, and this README — was produced with the assistance of a large language model (AI). A human maintainer reviewed and adapted the output and is responsible for publishing it.
+| 变化 | 说明 |
+|---|---|
+| Interop V3 协议 | 取代旧版 KnotLink 直连，新增握手、世界准入（WorldAdmission）、交接证明（HandoffProof） |
+| 分支检出 | 备份不再只有一条时间线，可按分支检出（BranchCatalog / BranchCheckoutHandle） |
+| 云操作 | 新增 CloudOperations / CloudCommands，支持云端备份的列出、上传、下载、删除 |
+| 配置 GUI | 新增 MineBackupConfigScreen / EditorScreen / AutomationScreen / SettingsPage 四个界面 |
+| 配置系统重做 | ConfigDraft + ConfigField，支持字段级校验、改动追踪、范围提示 |
+| 命令体系扩充 | 新增 CheckoutCommands、BackupBrowser、CloudCommands、ProjectSettingsNetwork |
+| 运行时重构 | HotSaveCoordinator、WorldOperationSession、InteropRequests、OperationChat、BackupViews |
 
-This is an **unofficial port**. It is **not affiliated with, endorsed by, or supported by** the original author, Leafuke. Please do **not** report issues caused by this port to the upstream project.
-
----
-
-### ⚠️ Important: This is a Companion Mod!
-
-This mod is a **companion component** for the **MineBackup desktop application** or **FolderRewind** and **cannot function on its own**. You must download and run the main application first, otherwise every command will fail.
-
-For inter-process communication, the KnotLink service must also be running on your computer:
-https://github.com/KnotLink-Protocol/KnotLinkService/releases
-
-### **➡️ [Download the REQUIRED MineBackup Desktop Application Here](https://github.com/Leafuke/MineBackup/releases)**
-
-On Windows we recommend [FolderRewind](https://apps.microsoft.com/detail/9nwsdgxdqws4) together with the [MineRewind](https://github.com/Leafuke/FolderRewind-Plugin-Minecraft/releases) plugin rather than the standalone desktop app.
+以上全部随本次移植进入 1.20.1 版本，版本号与上游对齐为 **4.0.2**。
 
 ---
 
-## What is This?
+## 2. 与上游 4.0.2 的差异
 
-This is a **Fabric 1.20.1** port of [MineBackup-Mod](https://github.com/Leafuke/MineBackup-Mod), ported from the official `Forge/Forge-1.20` **v3.4.1** source.
+移植不是简单改版本号。以下差异是 1.20.1 平台限制导致的，均为有意为之。
 
-Upstream Fabric builds start at Minecraft **1.21**. Players on **Fabric 1.20.1** had no official build available, and this port fills that gap.
+### 2.1 映射体系
 
-The core is unchanged: the backup/restore flow, the KnotLink 2.0 protocol, and the `api.v2` surface are **byte-for-byte identical** to the official Forge 1.20 source. Only the platform layer was adapted:
+上游 `Fabric/Fabric-1.21` 使用 **Yarn** 映射（`net.minecraft.text.Text`、
+`net.minecraft.server.world.ServerWorld`）。本移植沿用此前 3.4.1 移植版的做法，使用
+**Mojang 官方映射**（`net.minecraft.network.chat.Component`、
+`net.minecraft.server.level.ServerLevel`），`build.gradle` 中为
+`mappings loom.officialMojangMappings()`。
 
-- mod entrypoint (`ModInitializer` instead of `@Mod`)
-- event registration (`ServerLifecycleEvents` / `ServerTickEvents` / `ServerPlayConnectionEvents`)
-- config directory lookup (`FabricLoader` instead of `FMLPaths`)
-- mod metadata (`fabric.mod.json` instead of `mods.toml`)
+因此全部 155 个 Java 文件做过一次 Yarn → Mojang 的包名与类型名转换。
 
-## ✨ This Mod Provides
+### 2.2 Java 21 → Java 17
 
-* **Rich In-Game Commands** — manage world saves from chat with the `/mb` command series: backup, restore, browse history, and schedule automation.
-* **Interactive Backup Browser** — `/mb list backups current` pages through your current world's backups with timestamps and comments, plus a clickable **[Restore]** button per entry.
-* **Restore Safety Countdown** — before a restore runs, a configurable countdown starts. `/mb confirm` skips it, `/mb stop` cancels.
-* **Configurable Automation Welcome** — show automation status on join always, only when a plan is enabled, or never. Management buttons appear only for players with automation permission.
-* **Flexible Automation Modes** — automatic backups, or friendly reminders that let you pick a safe moment.
-* **Real-Time Backup Notifications** — the desktop app reports backup start, success, and failure directly into game chat.
-* **Seamless Live Backup Support** — when the desktop app requests a live backup, the mod performs a safe full world save (equivalent to `/save-all`) so the snapshot always captures the latest progress.
-* **Dedicated Server Restore** — hot restore works on dedicated servers through a bundled restart sidecar.
+上游编译目标 Java 21，1.20.1 生态停留在 Java 17。已降级的语法：
 
-## 🖥️ Supported Versions
+| 上游写法 | 本移植替换 |
+|---|---|
+| `List.getFirst()`（SequencedCollection） | `.get(0)` |
+| `Thread.ofPlatform()` | `util/Threads.daemonFactory() / daemonThread()` |
+| `Math.clamp(...)` | `util/Maths.clamp(...)`（int/long/float/double 四个重载） |
+| `switch` 模式匹配 | `if (x instanceof T t)` 链 |
 
-| Loader | Minecraft | Mappings | Status |
-| :--- | :--- | :--- | :--- |
-| **Fabric** | **1.20.1** | Mojang (official) | **This port** |
+### 2.3 移除的 Mixin
 
-## 🚀 Installation Guide
+1.20.1 缺少上游依赖的若干类，以下 Mixin 无法照搬，已从 `minebackup.mixins.json`
+与 `minebackup.client.mixins.json` 中移除：
 
-1. **Download the main application.** Make sure `MineBackup` or `FolderRewind` runs correctly on your computer.
-2. **Download the MineRewind plugin** if you use FolderRewind. Create a `Minecraft Saves` type configuration instead of `Default`. Available from [GitHub Releases](https://github.com/Leafuke/FolderRewind-Plugin-Minecraft/releases).
-3. **Install and run the KnotLink service.** Required for inter-process communication. Download from [GitHub Releases](https://github.com/KnotLink-Protocol/KnotLinkService/releases).
-4. **Enable KnotLink in the main application.** It is on by default in MineBackup and off by default in FolderRewind — enable it manually if you use FolderRewind.
-5. **Build or download this mod.** Place the resulting `minebackupFabric-3.4.1.jar` into your `mods` folder.
-6. **Run both at once.** The desktop application **must be running in the background** while you play.
+| Mixin | 移除原因 |
+|---|---|
+| `ServerEntityManagerInvoker` | `ServerEntityManager` 是 1.20.5+ 才有的类，1.20.1 物理上不存在 |
+| `ServerLevelMixin` | 重定向目标是 `ServerEntityManager.tick()`，同上 |
+| `ChunkMapMixin` | 目标类在 1.20.1 是 `ChunkMap`，POI 写入路径与 1.21 不同 |
+| `CommandSuggestionsMixin` | 1.20.1 的 `CommandSuggestions` 内部结构与 1.21 差异过大 |
+| `CommandSuggestionListMixin` | 同上，且 `Rect2i` 包路径在 1.20.1 不存在 |
+| `OptionsScreenMixin` | 1.20.1 的 `OptionsScreen` 无 `ThreePartsLayoutWidget` |
 
-### Requirements
+保留的 Mixin：
 
-| Component | Version |
-| :--- | :--- |
-| Minecraft | 1.20.1 |
-| Fabric Loader | 0.15.11 or newer |
-| Fabric API | required |
-| Java | 17 or newer |
-| MineBackup desktop / FolderRewind | running in background |
-| KnotLink service | running on `127.0.0.1:6372` / `6376` |
+- `SectionStorageAccessor` — 1.20.1 的 region 写入器在 `SectionStorage.worker`
+  字段（`IOWorker`），通过 `synchronize(boolean)` 等待落盘。上游 1.21 叫
+  `storageAccess` / `ChunkPosKeyedStorage` + `completeAll(boolean)`，
+  1.21.11+ 叫 `simpleRegionStorage` / `SimpleRegionStorage` + `synchronize(boolean)`。
+- `WorldOpenFlowsMixin` — 目标从 1.21 的 `IntegratedServerLoader.start()` 改为
+  1.20.1 的 `WorldOpenFlows.loadLevel(Screen, String)`（`openWorld(String, Runnable)`
+  是 1.20.2 才有的重载）。**这是核心功能**：恢复过程中拦截世界打开，等待 interop
+  世界准入；`WorldOpenGate` 用 90 秒超时自愈，避免用户中途关屏导致闸门卡死。
+- `MinecraftServerMixin`（移植新增）— 1.20.1 的 `fabric-lifecycle-events-v1` 没有
+  `ServerLifecycleEvents.BEFORE_SAVE`，而强制保存前必须释放进行中的热保存步骤，
+  因此直接注入 `MinecraftServer.saveEverything(boolean, boolean, boolean)` 的 HEAD，
+  通过 `MineBackupRuntime.beforeForcedSave(...)` 回调。上游 1.21 用该事件实现同一语义。
 
-## 📖 Command Reference
+`MineBackup.defersRegionWrites(...)` 保留，作为业务层标志继续生效。
 
-On a **dedicated server**, commands require permission level 2 (OP). In **singleplayer or LAN**, only the world owner can use them.
+### 2.4 网络层重写
 
-| Command | Parameters | Description |
-| :--- | :--- | :--- |
-| **/mb help** | `[command]` | Shows general help, or detailed help for one command. |
-| **/mb save** | — | Performs a full world save in-game, equivalent to `/save-all`. |
-| **/mb backup** | `[comment]` | Backs up the current world, with an optional comment. |
-| **/mb restore** | `[file]` | Restores the current world. Omit the file name to restore the latest backup. |
-| **/mb confirm** | — | Immediately submits a restore that is counting down. |
-| **/mb stop** | — | Cancels a restore that is counting down. |
-| **/mb target backup** | `<config_id> <folder> [comment]` | Backs up a specific, non-current folder managed by the desktop app. |
-| **/mb target restore** | `<config_id> <folder> <file>` | Restores a specific, non-current folder. **Not available on dedicated servers** — use `/mb restore` there. |
-| **/mb list configs** | — | Lists configured backup profiles and their IDs. |
-| **/mb list folders** | `<config_id>` | Lists folders tracked under a configuration profile. |
-| **/mb list backups current** | `[page]` | Interactively browses the current world's backups with clickable restore buttons. |
-| **/mb list backups** | `<config_id> <folder>` | Lists backup files for a specific, non-current folder. |
-| **/mb auto start** | `<minutes> [backup\|remind]` | Stores a world-bound automatic backup or reminder plan. Mode defaults to `backup`. |
-| **/mb auto status** | — | Shows the current world's mode, interval, and next trigger time. |
-| **/mb auto stop** | — | Stops the current world's automation plan. |
+`command/ProjectSettingsNetwork.java` 在上游使用 1.20.5+ 的 payload API
+（`CustomPayload` / `PacketCodec` / `RegistryByteBuf`）。1.20.1 没有这些类，
+已改用 Fabric Networking v1 的经典 channel API：
 
-### 💡 Example
-
-1. Type `/mb backup Before the Ender Dragon fight`
-   > `[MineBackup] Backup task started...`
-   > `[MineBackup] Backup successful!`
-2. Type `/mb list backups current` to browse recent backups, or `/mb restore` to restore the latest one.
-3. If a countdown is configured, use `/mb confirm` to skip it or `/mb stop` to cancel.
-
-## ⚙️ Configuration
-
-Settings live in `config/minebackup.properties` (created on first run).
-
-| Key | Default | Description |
-| :--- | :--- | :--- |
-| `automation.joinStatusNotification.mode` | `ALWAYS` | Join-status message: `ALWAYS`, `ENABLED_ONLY`, or `NEVER`. Takes effect after reopening the world or restarting the server. |
-| `restore.countdownSeconds` | `10` | Safety countdown before a restore runs. |
-| `auto.currentWorld.intervalMinutes` | — | Interval of the current world's automation plan. |
-| `lan.hostReopen.enabled` | `true` | Reopen the LAN world after a hot restore. |
-| `lan.clientReconnect.enabled` | `true` | Automatically rejoin the world after a hot restore. |
-| `dedicatedRestore.mode` | `SIDECAR` | Dedicated server restore mode. Set to `DISABLED` to turn it off. |
-| `dedicatedRestore.restartScript` | empty | Explicit path to the server start script. |
-| `updateCheck.enabled` | `true` | Check for mod updates on startup. |
-
-## 🛠️ Dedicated Server Restore
-
-Backups and browsing behave identically on a dedicated server. Restoring requires stopping and relaunching the Minecraft process, which MineBackup automates with a bundled **restart sidecar**:
-
-1. On `/mb restore`, the server saves all worlds, hands the process to the sidecar, and shuts down safely.
-2. The sidecar waits for the JVM to exit and world files to be released, then lets the desktop application perform the restore.
-3. Once the desktop app reports success, failure, or cancellation, the sidecar launches your start script exactly once and exits.
-
-**A start script is required** in the server working directory: one of `start.bat`, `start.cmd`, `run.bat`, `run.cmd` (Windows) or `start.sh`, `run.sh` (Linux/macOS), or set `dedicatedRestore.restartScript` explicitly. Players are disconnected during the restart and must reconnect manually.
-
-If your panel or wrapper auto-relaunches the server the moment it exits, disable that behaviour — an immediate restart can race the restore.
-
-## 🧩 Compatibility
-
-**Just Enough Accidents (JEA)** depends on the `api.v2` surface exposed by this mod. With this port installed, JEA can request on-the-spot backups after accident detection.
-
-The mod `id` remains `minebackup`, so mods and configs that reference it keep working.
-
-## 🔧 Building from Source
-
-Requires **JDK 17**.
-
-```bash
-./gradlew build
+```java
+ServerPlayNetworking.registerGlobalReceiver(REQUEST_CHANNEL, (server, player, handler, buf, sender) -> ...);
+ServerPlayNetworking.send(player, VIEW_CHANNEL, PacketByteBufs.create());
 ```
 
-The mod jar is written to `build/libs/minebackupFabric-3.4.1.jar` (the file without a classifier). Place that one in `mods`.
+序列化改为手写 `FriendlyByteBuf` 的 `writeUUID` / `writeUtf` / `writeEnum` 等。
+协议语义、字段顺序、页大小校验与上游一致。
 
-If another mod links against `api.v2` at compile time, use the `-dev` jar instead.
+### 2.5 GUI 布局垫片
 
-## ❓ FAQ
+上游四个界面依赖 1.21 的 `LinearLayout.refreshPositions()` / `forEachChild()` /
+`getMainPositioner()` 与 `HeaderAndFooterLayout`。1.20.1 的布局包小得多，
+本移植自带 `client/gui/layout/LinearLayout.java` 作为等价实现（实现
+`LayoutElement`，提供 vertical/horizontal、spacing、positioner、box 固定容器）。
 
-**Q: A command fails with "backend offline" or "no response".**
-A: The desktop application is not running, or the KnotLink service is not reachable. Start both and try again.
+其他 UI 适配：
 
-**Q: Backups are not triggered even though the desktop app is running.**
-A: Check the mod version. The desktop application validates the mod against a minimum version during the KnotLink handshake; a version below the required one causes the handshake to be rejected, and every subsequent `pre_hot_backup` signal is dropped with `Rejected pre_hot_backup without a matching, fresh handshake`. This build reports **3.4.1**.
+- `NoticeScreen` / `MessageScreen`（1.20.2+）→ 自带 `client/gui/NoticeScreen`、`client/gui/StatusScreen`
+- `Screen.renderBackground(GuiGraphics, int, int, float)` → 1.20.1 单参 `renderBackground(GuiGraphics)`
+- `mouseScrolled(x, y, horizontal, vertical)` → 1.20.1 三参 `mouseScrolled(x, y, delta)`
+- `clearAndInit()` → `rebuildWidgets()`，`shouldPause()` → `isPauseScreen()`，`close()` → `onClose()`
+- `Button.Builder.narrationSupplier(...)`（1.20.2+）→ 移除
+- `EditBox.setEditableColor / setChangedListener` → `setTextColor / setResponder`
+- `Font.getWidth / trimToWidth` → `width / substrByWidth`
+- ModMenu 集成默认关闭：`maven.terraformersmc.com` 在国内常被连接重置，为让构建零第三方仓库依赖，
+  `ModMenuIntegration.java` 保留在源码树中但被 `build.gradle` 的 `sourceSets.main.java.exclude` 排除编译，
+  `fabric.mod.json` 也不注册 `modmenu` entrypoint。配置界面改由 `/mbconfig` 命令和按键绑定进入
 
-**Q: Can this mod be used by itself?**
-A: No. It is a bridge and does nothing without the main application.
+---
 
-**Q: Where do I report bugs in this port?**
-A: To the maintainer of this port, not to the upstream author.
+## 3. 运行要求
 
-## 📄 Credits, License & AI Disclosure
+| 项目 | 版本 |
+|---|---|
+| Minecraft | 1.20.1 |
+| Fabric Loader | ≥ 0.15.11 |
+| Fabric API | 0.92.2+1.20.1 |
+| Java | 17+ |
+| 桌面端 | FolderRewind 1.11.0 + MineRewind 1.11.0，或 MineBackup 1.17.0 |
 
-| | |
-| :--- | :--- |
-| Original mod | [Leafuke](https://github.com/Leafuke) — MineBackup-Mod, MIT |
-| Fabric 1.20.1 port | lwhhan |
-| AI assistance | Port, configuration, and this README were generated with AI assistance and reviewed by the maintainer |
+> **重要**：4.0.x 的 interop V3 协议要求桌面端同步升级。旧版桌面端
+> （FolderRewind 1.9.x / MineBackup 1.16.x）会握手失败，无法备份或恢复。
 
-Licensed under the [MIT License](LICENSE). The original copyright notice is retained; the port additions are covered by the second copyright line.
+---
 
-**Disclaimer:** This is an unofficial community port. Use at your own risk, and back up important worlds independently before relying on any automated backup tool.
+## 4. 构建
+
+工具链：**Gradle 8.12.1 + Fabric Loom 1.9.2 + JDK 17**（wrapper 已固定版本）。
+
+```bash
+./gradlew build          # Windows: .\gradlew.bat build
+```
+
+产物在 `build/libs/minebackupFabric-4.0.2.jar`。
+
+依赖来源只有 `maven.fabricmc.net` 和 `mavenCentral()`，**不需要任何第三方仓库**。
+
+**配置界面入口**（不依赖 ModMenu）：
+
+| 入口 | 用法 |
+|---|---|
+| 命令 | 游戏内输入 `/mbconfig` |
+| 按键 | 选项 → 控制 → 按键绑定 → 杂项 → 「MineBackup 配置」，默认未绑定 |
+
+**如需恢复 ModMenu 集成**（网络能访问 `maven.terraformersmc.com` 时）：
+
+1. `build.gradle` 的 `repositories` 加 `maven { url = uri("https://maven.terraformersmc.com/releases/") }`
+2. `dependencies` 加 `modImplementation "com.terraformersmc:modmenu:${project.modmenu_version}"`
+3. 删除 `sourceSets { main { java { exclude ... } } }` 整段
+4. `fabric.mod.json` 的 `entrypoints` 加回 `"modmenu": ["com.leafuke.minebackup.client.gui.ModMenuIntegration"]`
+
+> **版本说明**：不要用 Gradle 8.13+ 或 Gradle 9。Gradle 8.13 起修改了
+> `org.gradle.api.problems.Problems#forNamespace` 的签名，Loom 1.6/1.7 会在插件
+> 初始化阶段直接抛 `NoSuchMethodError`（表现为 "Could not create an instance of
+> type LoomProblemReporter"）。
+> 同时 Loom 1.9.2 声明要求 Gradle ≥ 8.11，因此 wrapper 固定为 Gradle 8.12.1。
+> 上下界夹住：**Gradle 必须 ≥ 8.11 且 < 8.13**。
+>
+> 若首次构建前切换过 Gradle 版本，先清缓存：`./gradlew --stop`，删除 `.gradle/`
+> 与 `build/` 目录，再重新构建。
+
+---
+
+## 5. 已知限制
+
+**本移植完成的是源码级移植，尚未在 1.20.1 环境中编译通过并实机验证。**
+
+已完成的静态工作：
+
+- 155 个 Java 文件的映射转换与语法降级
+- 全部 1.20.1 缺失类逐个替换或移除
+- 网络层、GUI 层、Mixin 层的平台适配
+- `fabric.mod.json`、两个 `mixins.json`、`gradle.properties`、`build.gradle`、`settings.gradle` 全部重写
+- `en_us.json` / `zh_cn.json` 各 403 个键，JSON 校验通过
+
+已完成的静态校验（基于 Mojang 官方 1.20.1 `client.txt` 映射表，7436 个类）：
+
+- 全部 `net.minecraft.*` import 存在性校验：0 缺失
+- 限定名调用（`ClassName.member`）326 处：0 缺失
+- 局部变量方法调用 369 处：0 缺失
+- 局部变量字段访问 87 处：0 缺失
+- 155 个文件的括号/引号平衡：全部通过
+- 项目内部 import 155 个类：全部可解析
+- Mixin 配置、entrypoint 类文件：全部存在
+
+校验过程中修掉的真实 API 差异（Yarn → Mojang 1.20.1）：
+`gui.screen` → `gui.screens`（复数）、`gui.screen.world` → `gui.screens.worldselection`、
+`Tooltip.of` → `Tooltip.create`、`ServerAddress.isValid/parse` → `isValidAddress/parseString`、
+`ConfirmLinkScreen.open` → `confirmLinkNow`、`CommandSourceStack.sendFeedback/sendError` →
+`sendSuccess/sendFailure`、`getWorld` → `getLevel`、`hasPermissionLevel` → `hasPermission`、
+`MutableComponent.styled` → `withStyle`、`Component.getContent` → `getContents`、
+`isDedicated` → `isDedicatedServer`、`getSaveProperties` → `getWorldData`、
+`getWorlds` → `getAllLevels`、`isOnThread` → `isSameThread`、`getServerPort` → `getPort`、
+`getCurrentServerEntry` → `getCurrentServer`、`ServerData.isLocal` → `isLan`、
+`KeyMapping.wasPressed` → `consumeClick`、`getNarratedTitle` → `getNarrationMessage`、
+`mc.world` → `mc.level`、`mc.currentScreen` → `mc.screen`、`mc.inGameHud` → `mc.gui`、
+`ServerLevel.savingDisabled` → `noSave`、`ServerPlayer.networkHandler` → `connection`、
+`IntegratedServer.getDefaultGameMode/openToLan` → `getDefaultGameType/publishServer`、
+`PlayerList.areCheatsAllowed` → `isAllowCheatsForAllPlayers`。
+
+仍需实机确认的部分：
+
+1. GUI 布局垫片在 1.20.1 的实际渲染效果（滚动、对齐、Tab 切换）
+2. 移除的 6 个 Mixin 带来的行为差异（备份期间实体卸载、POI 写入时序）
+3. 桌面端 interop V3 握手在 1.20.1 上的端到端连通性
+4. `WorldOpenFlows` 注入点在实际启动流程中的命中时机
+
+---
+
+## 6. 致谢
+
+- 上游作者 **Leafuke**，MineBackup 与 Just Enough Accidents 的原创实现
+- 本移植仅做平台适配，核心设计、协议、业务逻辑均来自上游

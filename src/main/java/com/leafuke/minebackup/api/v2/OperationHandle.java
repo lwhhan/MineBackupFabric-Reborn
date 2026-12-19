@@ -4,8 +4,8 @@ import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 
 /**
- * Completion callbacks are not guaranteed to run on the Minecraft thread.
- * Callers must schedule Minecraft work themselves.
+ * Completion callbacks are not guaranteed to run on the MinecraftClient thread.
+ * Callers must schedule MinecraftClient work themselves.
  */
 public interface OperationHandle<R> {
     UUID id();

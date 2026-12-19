@@ -26,25 +26,23 @@ final class FeedbackRouter {
         Objects.requireNonNull(message, "message");
         MinecraftServer current = server.get();
         if (current != null) {
-            current.executeIfPossible(() ->
-                    current.getPlayerList().broadcastSystemMessage(message, false));
+            current.execute(() ->
+                    broadcastOnServer(current, message));
         }
     }
 
     void broadcastOnServer(MinecraftServer current, Component message) {
         Objects.requireNonNull(current, "current");
         Objects.requireNonNull(message, "message");
-        current.getPlayerList().broadcastSystemMessage(message, false);
+        // PlayerList.broadcast(...) in 1.20.1 is the positional-audio overload; the
+        // system-chat broadcast is broadcastSystemMessage(Component, boolean).
+        if (server.get() == current) current.getPlayerList().broadcastSystemMessage(message, false);
     }
 
     void optional(OperationPresentation presentation, MessageSlot slot, Component defaultMessage, Object... args) {
         if (presentation.feedbackPolicy() == FeedbackPolicy.CALLER_MANAGED) {
             return;
         }
-        broadcast(resolve(presentation, slot, defaultMessage, args));
-    }
-
-    void mandatory(OperationPresentation presentation, MessageSlot slot, Component defaultMessage, Object... args) {
         broadcast(resolve(presentation, slot, defaultMessage, args));
     }
 
